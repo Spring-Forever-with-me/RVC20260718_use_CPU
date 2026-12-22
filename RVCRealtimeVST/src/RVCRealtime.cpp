@@ -410,6 +410,31 @@ void RVCRealtime::OnIdle()
     std::lock_guard<std::mutex> lock(mStateMutex);
     validationMessage = mValidationMessage.Get();
   }
+
+  // 自动分块：实测单块推理耗时超过当前 BLOCK 时自动调大，避免输出环抽空造成断音
+  if (mWorker.status() == rvc::kStatusReady) {
+    const double blockMs = GetParam(kBlockMs)->Value();
+    const float inferMs = mWorker.inferMs();
+    if (inferMs > 0.0f && inferMs > static_cast<float>(blockMs) * 1.02f && blockMs < 995.0) {
+      if (++mAutoTuneHits >= 2) {
+        const double target = std::min(1000.0, std::max(blockMs + 10.0, std::ceil(inferMs * 1.30 / 10.0) * 10.0));
+        if (target > blockMs) {
+          GetParam(kBlockMs)->Set(target);
+          SendParameterValueFromAPI(kBlockMs, target, false);
+          OnParamChange(kBlockMs);
+          if (auto* ui = GetUI()) {
+            if (auto* ctrl = ui->GetControlWithParamIdx(kBlockMs))
+              ctrl->SetValueFromDelegate(GetParam(kBlockMs)->GetNormalized(), kBlockMs);
+          }
+        }
+        mAutoTuneHits = 0;
+      }
+    } else {
+      mAutoTuneHits = 0;
+    }
+  } else {
+    mAutoTuneHits = 0;
+  }
   if (auto* status = GetUI()->GetControlWithTag(kCtrlStatus))
     status->As<ITextControl>()->SetStr(validationMessage.empty() ? StatusName(mWorker.status()) : "配置错误");
   if (auto* detail = GetUI()->GetControlWithTag(kCtrlStatusDetail))
