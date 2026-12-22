@@ -1,0 +1,8 @@
+# RVC Realtime v2 运行期生成物
+configs/realtime_v2.json
+configs/onnx_cache/
+# Python 缓存与临时日志
+__pycache__/
+*.pyc
+*.log
+*.tmp

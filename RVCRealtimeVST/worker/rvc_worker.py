@@ -88,7 +88,8 @@ class RVCStreamEngine:
         os.chdir(self.root)
         sys.path.insert(0, str(self.root))
         os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
-        os.environ.setdefault("OMP_NUM_THREADS", "4")
+        # 实测 6 线程在 6P+4E 上比 4/12 线程更适合实时推理
+        os.environ.setdefault("OMP_NUM_THREADS", "6")
 
         import librosa
         import numpy as np
@@ -132,6 +133,13 @@ class RVCStreamEngine:
             self.config,
             None,
         )
+        # ---- 可选加速：HiFi-GAN 解码器改用 ONNX Runtime CPU 执行（失败自动回退 PyTorch）----
+        self.ort_dec_enabled = False
+        try:
+            self._setup_ort_decoder()
+        except Exception:
+            traceback.print_exc()
+            self.ort_dec_enabled = False
 
         total_frames = self.extra_frame + self.crossfade_frame + self.sola_search_frame + self.block_frame
         self.input_wav = torch.zeros(total_frames, device=self.config.device, dtype=torch.float32)
@@ -152,6 +160,78 @@ class RVCStreamEngine:
         self.last_pitch = None
         self.last_formant = None
         self.last_index_rate = None
+
+    def _setup_ort_decoder(self) -> None:
+        """把 net_g.dec（HiFi-GAN/NSF 解码器）导出为动态 shape ONNX 并用 ORT CPU 运行。
+
+        缓存路径：<RVC 根目录>/configs/onnx_cache/<模型名>_dec_v1.onnx
+        formant 非 0（需要长度重采样）或 ONNX 运行异常时，自动回退到原 PyTorch 解码器。
+        设置环境变量 RVC_V2_ORT_DEC=0 可关闭本加速。
+        """
+        if os.environ.get("RVC_V2_ORT_DEC", "1") == "0":
+            return
+        import onnxruntime as ort
+
+        torch = self.torch
+        dec = self.rvc.net_g.dec
+        if not hasattr(dec, "conv_pre") or not hasattr(dec, "cond"):
+            return
+        C = int(dec.conv_pre.in_channels)
+        G = int(dec.cond.in_channels)
+        cache_dir = self.root / "configs" / "onnx_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_path = cache_dir / (Path(self.rvc.pth_path).stem + "_dec_v1.onnx")
+        if not cache_path.is_file() or cache_path.stat().st_size < 1000000:
+            class _DecWrap(torch.nn.Module):
+                def __init__(self, mod):
+                    super().__init__()
+                    self.mod = mod
+                def forward(self, z, f0, g):
+                    return self.mod(z, f0, g=g)
+            zz = torch.randn(1, C, 30)
+            ff = torch.full((1, 30), 220.0)
+            gg = torch.randn(1, G, 1)
+            tmp = cache_path.with_name(cache_path.name + ".tmp")
+            with torch.no_grad():
+                torch.onnx.export(
+                    _DecWrap(dec).eval(), (zz, ff, gg), str(tmp),
+                    input_names=["z", "f0", "g"], output_names=["audio"],
+                    opset_version=17, dynamo=False,
+                    dynamic_axes={"z": {2: "T"}, "f0": {1: "T"}, "audio": {2: "T_out"}},
+                )
+            try:
+                tmp.replace(cache_path)
+            except Exception:
+                os.replace(str(tmp), str(cache_path))
+        threads = max(1, min(6, int(os.environ.get("OMP_NUM_THREADS", "6") or 6)))
+        so = ort.SessionOptions()
+        so.intra_op_num_threads = threads
+        so.inter_op_num_threads = 1
+        so.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        sess = ort.InferenceSession(str(cache_path), sess_options=so, providers=["CPUExecutionProvider"])
+
+        class _OrtDec(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.orig = dec
+                self._sess = sess
+                self._active = True
+            def forward(self, x, f0, g=None, n_res=None):
+                try:
+                    if self._active and g is not None and (n_res is None or int(n_res) == int(x.shape[-1])):
+                        out = self._sess.run(None, {
+                            "z": x.detach().cpu().float().numpy(),
+                            "f0": f0.detach().cpu().float().numpy(),
+                            "g": g.detach().cpu().float().numpy(),
+                        })[0]
+                        return torch.from_numpy(out).to(x.device, dtype=x.dtype)
+                except Exception:
+                    self._active = False
+                return self.orig(x, f0, g=g, n_res=n_res)
+
+        self.rvc.net_g.dec = _OrtDec()
+        self.ort_dec_enabled = True
 
     def prewarm(self) -> None:
         phase = self.torch.arange(self.block_frame, device=self.config.device, dtype=self.torch.float32)
