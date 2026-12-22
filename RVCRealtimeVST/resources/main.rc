@@ -3,6 +3,7 @@
 #include <winres.h>
 
 ROBOTO_FN TTF "fonts/Roboto-Regular.ttf"
+RVC_CN_FONT_FN TTF "fonts/NotoSansSC-Regular.ttf"
 
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 0,1,0,0

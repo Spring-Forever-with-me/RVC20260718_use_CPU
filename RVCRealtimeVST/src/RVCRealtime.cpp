@@ -103,8 +103,8 @@ IVStyle MakeStyle()
     .WithColor(kFG, IColor(255, 68, 74, 82))
     .WithColor(kPR, kAccent)
     .WithColor(kFR, IColor(255, 64, 68, 72))
-    .WithLabelText(IText(15.f, kMuted, "Roboto-Regular", EAlign::Center))
-    .WithValueText(IText(16.f, kText, "Roboto-Regular", EAlign::Center))
+    .WithLabelText(IText(15.f, kMuted, "RVC-CN", EAlign::Center))
+    .WithValueText(IText(16.f, kText, "RVC-CN", EAlign::Center))
     .WithRoundness(0.15f)
     .WithWidgetFrac(0.55f)
     .WithDrawShadows(false)
@@ -185,19 +185,20 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
     graphics->AttachCornerResizer(EUIResizerMode::Scale, false); // drag corner to scale whole UI
     graphics->AttachPanelBackground(kBackground);
     graphics->LoadFont("Roboto-Regular", ROBOTO_FN);
+    graphics->LoadFont("RVC-CN", RVC_CN_FONT_FN);
     const IVStyle style = MakeStyle();
     const IRECT bounds = graphics->GetBounds();
 
     // Header
     graphics->AttachControl(new IPanelControl(bounds.GetFromTop(86.f), kHeaderColor));
     graphics->AttachControl(new ITextControl(IRECT(28, 8, 460, 52), "RVC 实时变声",
-                                              IText(32.f, IColor(255, 23, 25, 27), "Roboto-Regular", EAlign::Near)));
+                                              IText(32.f, IColor(255, 23, 25, 27), "RVC-CN", EAlign::Near)));
     graphics->AttachControl(new ITextControl(IRECT(30, 50, 460, 78), "语音转换 · 纯 CPU 推理",
-                                              IText(14.f, IColor(255, 85, 89, 90), "Roboto-Regular", EAlign::Near)));
+                                              IText(14.f, IColor(255, 85, 89, 90), "RVC-CN", EAlign::Near)));
     graphics->AttachControl(new ITextControl(IRECT(520, 14, 750, 44), "引擎关闭",
-                                              IText(16.f, IColor(255, 80, 84, 86), "Roboto-Regular", EAlign::Far)), kCtrlStatus);
+                                              IText(16.f, IColor(255, 80, 84, 86), "RVC-CN", EAlign::Far)), kCtrlStatus);
     graphics->AttachControl(new ITextControl(IRECT(520, 42, 750, 68), "0 毫秒 / 丢块 0",
-                                              IText(13.f, IColor(255, 100, 104, 105), "Roboto-Regular", EAlign::Far)), kCtrlPerformance);
+                                              IText(13.f, IColor(255, 100, 104, 105), "RVC-CN", EAlign::Far)), kCtrlPerformance);
 
     // Runtime and model paths
     auto attachFileRow = [&](const float y, const char* label, const int textTag, const PathRow pathRow, const bool canClear = false) {
@@ -205,7 +206,7 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
       const float panelRight = canClear ? 646.f : 692.f;
       const float textRight = canClear ? 634.f : 680.f;
       graphics->AttachControl(new ITextControl(IRECT(20, y, 94, y + rowHeight), label,
-                                                IText(14.5f, kMuted, "Roboto-Regular", EAlign::Near)));
+                                                IText(14.5f, kMuted, "RVC-CN", EAlign::Near)));
       graphics->AttachControl(new IPanelControl(IRECT(96, y, panelRight, y + rowHeight), kPanel));
       const char* initial = "";
       switch (pathRow) {
@@ -215,7 +216,7 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
         case PathRow::Index: initial = mIndexPath.get_filepart(); break;
       }
       graphics->AttachControl(new ITextControl(IRECT(108, y, textRight, y + rowHeight), initial,
-                                                IText(15.f, kText, "Roboto-Regular", EAlign::Near)), textTag);
+                                                IText(15.f, kText, "RVC-CN", EAlign::Near)), textTag);
       auto action = [this, graphics, pathRow](IControl*) {
         switch (pathRow) {
           case PathRow::RvcRoot: ChooseRvcRoot(graphics); break;
@@ -227,17 +228,17 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
       if (canClear) {
         auto clearAction = [this](IControl*) { SetIndexPath(""); };
         graphics->AttachControl(new IVButtonControl(IRECT(650, y, 692, y + rowHeight), clearAction, "清空",
-                                                    style.WithLabelText(IText(13.f, kText, "Roboto-Regular", EAlign::Center)), true));
+                                                    style.WithLabelText(IText(13.f, kText, "RVC-CN", EAlign::Center)), true));
       }
       graphics->AttachControl(new IVButtonControl(IRECT(700, y, 750, y + rowHeight), action, "...",
-                                                  style.WithLabelText(IText(20.f, kText, "Roboto-Regular", EAlign::Center)), true));
+                                                  style.WithLabelText(IText(20.f, kText, "RVC-CN", EAlign::Center)), true));
     };
     attachFileRow(100.f, "根目录", kCtrlRvcRoot, PathRow::RvcRoot);
     attachFileRow(142.f, "PYTHON", kCtrlPythonPath, PathRow::Python);
     attachFileRow(184.f, "模型", kCtrlModelName, PathRow::Model);
     attachFileRow(226.f, "索引(可选)", kCtrlIndexName, PathRow::Index, true);
     graphics->AttachControl(new ITextControl(IRECT(96, 266, 750, 292), "请选择 RVC 根目录与 Python 运行时",
-                                              IText(14.f, kAmber, "Roboto-Regular", EAlign::Near)), kCtrlStatusDetail);
+                                              IText(14.f, kAmber, "RVC-CN", EAlign::Near)), kCtrlStatusDetail);
 
     // 3x3 slider grid
     struct SliderLayout { int param; const char* label; };
@@ -263,7 +264,7 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
     // Bottom row: F0 method, output gain, engine toggle — one shared baseline
     const float bottomY = 566.f, bottomHeight = 44.f;
     graphics->AttachControl(new ITextControl(IRECT(26, bottomY, 104, bottomY + bottomHeight), "音高算法",
-                                              IText(14.f, kMuted, "Roboto-Regular", EAlign::Near)));
+                                              IText(14.f, kMuted, "RVC-CN", EAlign::Near)));
     graphics->AttachControl(new IVMenuButtonControl(IRECT(104, bottomY, 240, bottomY + bottomHeight), kF0Method,
                                                     "", style));
     graphics->AttachControl(new IPanelControl(IRECT(258, bottomY, 560, bottomY + bottomHeight), kPanel));

@@ -33,6 +33,7 @@ iplug_add_plugin(${PROJECT_NAME}
         resources/main.rc
     RESOURCES
         resources/fonts/Roboto-Regular.ttf
+        resources/fonts/NotoSansSC-Regular.ttf
     FORMATS
         VST2
         VST3

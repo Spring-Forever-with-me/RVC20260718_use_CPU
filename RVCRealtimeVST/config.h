@@ -32,6 +32,7 @@
 
 #define VST3_SUBCATEGORY "Fx"
 #define ROBOTO_FN "Roboto-Regular.ttf"
+#define RVC_CN_FONT_FN "NotoSansSC-Regular.ttf"
 
 #define RVC_WORKER_RELATIVE_PATH "worker\\rvc_worker.py"
 #define RVC_VST2_RESOURCES_DIR "RVCRealtime.resources"
