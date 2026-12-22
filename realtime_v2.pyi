@@ -516,7 +516,8 @@ class RealtimeApp:
         self.ttk = ttk
         self.root = root
         self.cfg = load_cfg()
-        self.stream = None
+        self.in_stream = None
+        self.out_stream = None
         self.sh = None
         self.proc = None
         self.block_frames = 0
@@ -841,19 +842,21 @@ class RealtimeApp:
         if not c["index_path"]:
             self.index_rate_var.set(0.0)
 
-        # 把 block_ms 对齐到整帧（zc = 10ms 帧数），与引擎侧的计算方式保持一致
-        sr = c["sr"]
-        zc = max(1, sr // 100)
-        bf = max(zc, int(round(c["block_ms"] / 1000.0 * sr / zc) * zc))
+        # 先探测输入/输出设备都支持的采样率与通道数
+        # （VoiceMeeter 等虚拟声卡常用 44100/48000，采样率不匹配会报 -9985 Device unavailable）
         devs = sd.query_devices()
-        in_ch = max(1, min(2, int(devs[c["in_idx"]].get("max_input_channels", 1))))
-        out_ch = max(1, min(2, int(devs[c["out_idx"]].get("max_output_channels", 1))))
         apis = sd.query_hostapis()
         try:
             in_api = apis[devs[c["in_idx"]]["hostapi"]].get("name", "")
             out_api = apis[devs[c["out_idx"]]["hostapi"]].get("name", "")
         except Exception:
             in_api = out_api = ""
+        sr, in_ch, out_ch = self._pick_stream_format(c["in_idx"], c["out_idx"], c["sr"], devs[c["in_idx"]], devs[c["out_idx"]])
+        if sr != c["sr"]:
+            self.status_var.set("所选采样率不可用，已自动改为 %d Hz" % sr)
+        # 把 block_ms 对齐到整帧（zc = 10ms 帧数），与引擎侧的计算方式保持一致
+        zc = max(1, sr // 100)
+        bf = max(zc, int(round(c["block_ms"] / 1000.0 * sr / zc) * zc))
 
         # 创建跨进程共享对象：环形缓冲、四个读写计数、统计量、实时参数、停止事件
         ctx = mp.get_context("spawn")
@@ -916,16 +919,52 @@ class RealtimeApp:
                 extra = sd.WasapiSettings(exclusive=True)
             except Exception:
                 extra = None
-        try:
-            self._open_stream(c, in_ch, out_ch, extra)
-        except Exception as e:
+        opened = False
+        first_err = None
+        if extra is not None:
+            try:
+                self._open_stream(c, in_ch, out_ch, extra)
+                opened = True
+            except Exception as e:
+                first_err = e
+                extra = None
+        if not opened:
             try:
                 self._open_stream(c, in_ch, out_ch, None)
-                self.status_var.set("WASAPI 独占不可用，已改用共享模式: %s" % str(e)[:80])
-            except Exception:
-                messagebox.showerror("打开音频流失败", traceback.format_exc()[-1500:])
-                self.on_stop(silent=True)
-                return
+                opened = True
+                if first_err is not None:
+                    self.status_var.set("WASAPI 独占不可用，已改用共享模式: %s" % str(first_err)[:80])
+            except Exception as e:
+                first_err = e
+        if not opened:
+            # VoiceMeeter 的 WASAPI 输入/输出端点常常采样率不一致（如 44100 vs 48000）。
+            # 自动换用同名设备的 MME/DirectSound 端点（系统会重采样），保持当前采样率不变。
+            in_alts = self._find_alt_devices(c["in_idx"], True)
+            out_alts = self._find_alt_devices(c["out_idx"], False)
+            for ai in in_alts:
+                for ao in out_alts:
+                    try:
+                        sd.check_input_settings(device=ai, channels=in_ch, dtype="float32", samplerate=sr)
+                        sd.check_output_settings(device=ao, channels=out_ch, dtype="float32", samplerate=sr)
+                    except Exception:
+                        continue
+                    c2 = dict(c)
+                    c2["in_idx"] = ai
+                    c2["out_idx"] = ao
+                    try:
+                        self._open_stream(c2, in_ch, out_ch, None)
+                        c = c2
+                        opened = True
+                        self.status_var.set("设备采样率不一致，已自动改用 MME/DirectSound 端点")
+                        break
+                    except Exception as e:
+                        first_err = e
+                if opened:
+                    break
+        if not opened:
+            messagebox.showerror("打开音频流失败", (str(first_err)[-1200:] + "\n\n提示：Voicemeeter 请把 Windows 声音设置里 VoiceMeeter Input 与 VoiceMeeter Output 的采样率设为一致（如 48000 Hz），或直接选择带 [MME]/[DirectSound] 的同名设备。"))
+            self.on_stop(silent=True)
+            return
         self._save_ui_cfg(c)
         self._push_live_params()
         self.status_var.set("运行中")
@@ -956,27 +995,100 @@ class RealtimeApp:
                 raise RuntimeError(msg)
         raise RuntimeError("加载超时")
 
+    def _pick_stream_format(self, in_idx, out_idx, want_sr, in_dev, out_dev):
+        """挑选输入/输出设备都支持的采样率与通道数，优先用户选择。"""
+        max_in = max(1, int(in_dev.get("max_input_channels", 1)))
+        max_out = max(1, int(out_dev.get("max_output_channels", 1)))
+        rates = []
+        for r in (int(want_sr), int(round(float(in_dev.get("default_samplerate", want_sr) or want_sr))),
+                  int(round(float(out_dev.get("default_samplerate", want_sr) or want_sr))), 48000, 44100):
+            if r > 0 and r not in rates:
+                rates.append(r)
+        ch_in = [v for v in (2, 1) if v <= max_in]
+        ch_out = [v for v in (2, 1) if v <= max_out]
+        for sr in rates:
+            for ci in ch_in:
+                for co in ch_out:
+                    try:
+                        sd.check_input_settings(device=in_idx, channels=ci, dtype="float32", samplerate=sr)
+                        sd.check_output_settings(device=out_idx, channels=co, dtype="float32", samplerate=sr)
+                        return sr, ci, co
+                    except Exception:
+                        continue
+        return int(want_sr), min(2, max_in), min(2, max_out)
+
+    def _device_api_name(self, dev_idx):
+        try:
+            d = sd.query_devices(dev_idx)
+            return str(sd.query_hostapis()[d["hostapi"]].get("name", ""))
+        except Exception:
+            return ""
+
+    def _find_alt_devices(self, dev_idx, need_input):
+        """找同名设备的非 WASAPI 端点（MME/DirectSound，内部可重采样），用于采样率冲突时回退。"""
+        try:
+            devs = sd.query_devices()
+            apis = sd.query_hostapis()
+        except Exception:
+            return []
+        try:
+            name = devs[dev_idx].get("name", "")
+        except Exception:
+            return []
+        alts = []
+        for i, d in enumerate(devs):
+            if i == dev_idx or d.get("name", "") != name:
+                continue
+            if need_input and int(d.get("max_input_channels", 0)) <= 0:
+                continue
+            if (not need_input) and int(d.get("max_output_channels", 0)) <= 0:
+                continue
+            try:
+                api = str(apis[d["hostapi"]].get("name", ""))
+            except Exception:
+                api = ""
+            if "WASAPI" in api:
+                continue
+            alts.append(i)
+        return alts
+
+    def _close_streams(self):
+        for name in ("in_stream", "out_stream"):
+            st = getattr(self, name, None)
+            setattr(self, name, None)
+            if st is not None:
+                try:
+                    st.abort()
+                except Exception:
+                    pass
+                try:
+                    st.close()
+                except Exception:
+                    pass
+
     def _open_stream(self, c, in_ch, out_ch, extra):
-        """按选定设备与通道数打开全双工音频流。"""
-        self.stream = sd.Stream(
-            device=(c["in_idx"], c["out_idx"]), samplerate=c["sr"], blocksize=self.block_frames,
-            dtype="float32", channels=(in_ch, out_ch), callback=self._audio_callback, extra_settings=extra,
+        """分开打开输入流和输出流：兼容 VoiceMeeter、不同宿主 API/不同设备，避免双工 -9985。"""
+        self._close_streams()
+        in_extra = extra if (extra is not None and "WASAPI" in self._device_api_name(c["in_idx"])) else None
+        out_extra = extra if (extra is not None and "WASAPI" in self._device_api_name(c["out_idx"])) else None
+        self.in_stream = sd.InputStream(
+            device=c["in_idx"], samplerate=self.sr, blocksize=self.block_frames,
+            dtype="float32", channels=in_ch, callback=self._in_callback, extra_settings=in_extra,
         )
-        self.stream.start()
+        try:
+            self.out_stream = sd.OutputStream(
+                device=c["out_idx"], samplerate=self.sr, blocksize=self.block_frames,
+                dtype="float32", channels=out_ch, callback=self._out_callback, extra_settings=out_extra,
+            )
+            self.in_stream.start()
+            self.out_stream.start()
+        except Exception:
+            self._close_streams()
+            raise
 
     def on_stop(self, silent=False):
         """停止音频流并结束推理子进程，释放共享内存对象。"""
-        st = self.stream
-        self.stream = None
-        if st is not None:
-            try:
-                st.abort()
-            except Exception:
-                pass
-            try:
-                st.close()
-            except Exception:
-                pass
+        self._close_streams()
         sh = self.sh
         if sh is not None:
             try:
@@ -1003,11 +1115,10 @@ class RealtimeApp:
         if not silent:
             self.status_var.set("已停止")
 
-    def _audio_callback(self, indata, outdata, frames, time_info, status):
-        """PortAudio 回调（音频线程）：只做拷贝，绝不能阻塞或做重活。"""
+    def _in_callback(self, indata, frames, time_info, status):
+        """输入流回调（音频线程）：只把麦克风块拷贝进输入环，不做重活。"""
         sh = self.sh
         if sh is None:
-            outdata.fill(0.0)
             return
         if not self.audio_thread_ready:
             self.audio_thread_ready = True
@@ -1029,7 +1140,21 @@ class RealtimeApp:
                     self._in_view[slot][:n] = indata[:n, 0]
                     self._in_view[slot][n:] = 0.0
                 sh["in_write"].value = iw + 1
-            # 输出：输出环有数据就取一块；没有就填静音并累计欠载次数
+        except Exception:
+            pass
+
+    def _out_callback(self, outdata, frames, time_info, status):
+        """输出流回调（音频线程）：从输出环取一块，没有就输出静音并累计欠载。"""
+        sh = self.sh
+        if sh is None:
+            outdata.fill(0.0)
+            return
+        if not self.audio_thread_ready:
+            self.audio_thread_ready = True
+            _audio_thread_realtime()
+        bf = self.block_frames
+        slots = SLOTS
+        try:
             ow = int(sh["out_write"].value)
             orr = int(sh["out_read"].value)
             if ow > orr:
@@ -1075,8 +1200,14 @@ class RealtimeApp:
                     lat = 2.0 * self.block_frames * 1000.0 / max(1, self.sr)
                     dev_lat = 0.0
                     try:
-                        if self.stream is not None:
-                            dev_lat = sum(max(0.0, float(x or 0.0)) for x in self.stream.latency) * 1000.0
+                        for st in (getattr(self, "in_stream", None), getattr(self, "out_stream", None)):
+                            if st is None:
+                                continue
+                            latv = st.latency
+                            if isinstance(latv, (tuple, list)):
+                                dev_lat += sum(max(0.0, float(x or 0.0)) for x in latv) * 1000.0
+                            else:
+                                dev_lat += max(0.0, float(latv or 0.0)) * 1000.0
                     except Exception:
                         pass
                     self.status_var.set("运行中 | 推理 %.1f ms | 掉块 %d / 欠载 %d | 算法延迟≈%.0f ms + 驱动≈%.0f ms" % (ms, drops, under, lat, dev_lat))
