@@ -213,6 +213,16 @@ class RVCStreamEngine:
             float(cfg.get("pitch", 0.0)), float(cfg.get("formant", 0.0)),
             model_path, index_path, index_rate, self.config, None,
         )
+        # ---- 实时算法优化：HuBERT 局部特征缓存 + TextEncoder 上下文截短 ----
+        # 环境变量 RVC_HUBERT_OV_FRAMES=0 / RVC_TEXT_TRIM_FRAMES=0 可分别关闭
+        try:
+            self.rvc._realtime_feat_cache_ov = int(os.environ.get("RVC_HUBERT_OV_FRAMES", "60") or 60)
+        except Exception:
+            self.rvc._realtime_feat_cache_ov = 0
+        try:
+            self.rvc.net_g._realtime_text_trim_frames = int(os.environ.get("RVC_TEXT_TRIM_FRAMES", "40") or 40)
+        except Exception:
+            pass
         # ---- 可选加速：把 HiFi-GAN 解码器换成 ONNX Runtime CPU 执行 ----
         # 解码器占 CPU 推理时间的大头；导出失败或运行异常时自动回退 PyTorch
         self.threads_hint = max(1, int(cfg.get("threads") or 6))

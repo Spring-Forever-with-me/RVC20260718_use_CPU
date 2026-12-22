@@ -678,7 +678,26 @@ class SynthesizerTrnMs256NSFsid(nn.Module):
                 )
                 flow_head = max(head - 24, 0)
                 dec_head = head - flow_head
-                m_p, logs_p, x_mask = self.enc_p(phone, pitch, phone_lengths, flow_head)
+                # ---- TextEncoder 截短（实时模式可选，属性由 realtime 引擎设置）----
+                # enc_p 之后本来就要裁掉 flow_head 之前的输出帧；只保留少量前文帧即可。
+                try:
+                    trim = int(getattr(self, "_realtime_text_trim_frames", 0) or 0)
+                except Exception:
+                    trim = 0
+                trim = max(0, min(trim, flow_head))
+                start = flow_head - trim
+                if start > 0:
+                    enc_phone = phone[:, start:, :]
+                    enc_pitch = pitch[:, start:] if pitch is not None else None
+                    enc_lengths = phone_lengths - start
+                    try:
+                        enc_lengths = enc_lengths.clamp_min(1)
+                    except Exception:
+                        pass
+                    enc_skip = trim
+                else:
+                    enc_phone, enc_pitch, enc_lengths, enc_skip = phone, pitch, phone_lengths, flow_head
+                m_p, logs_p, x_mask = self.enc_p(enc_phone, enc_pitch, enc_lengths, enc_skip)
                 z_p = (m_p + torch.exp(logs_p) * torch.randn_like(m_p) * 0.66666) * x_mask
                 z = self.flow(z_p, x_mask, g=g, reverse=True)
                 z = z[:, :, dec_head : dec_head + length]

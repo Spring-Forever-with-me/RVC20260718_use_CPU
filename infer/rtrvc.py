@@ -1,3 +1,4 @@
+import os
 import traceback
 from time import time as ttime
 import faiss
@@ -233,23 +234,62 @@ class RVC:
         report_status = self.infer_count < 3 or self.infer_count % 100 == 0
         self.infer_count += 1
         t1 = ttime()
-        with torch.no_grad():
+        p_len = input_wav.shape[0] // 160
+        # ---- HuBERT 特征缓存 / 局部重算（由 realtime 引擎通过属性开启）----
+        # 滑动窗口每次右移 block_frame_16k 个采样点。上一窗口尾部特征可直接复用，
+        # 只对“新增块 + 重叠上下文”重算 HuBERT，减少重复计算。
+        # _realtime_feat_cache_ov：重叠上下文长度（10ms 帧），0 表示关闭（默认关闭）。
+        feat_ov = int(getattr(self, "_realtime_feat_cache_ov", 0) or 0)
+        shift_frames = block_frame_16k // 160
+        cache_meta = (p_len, shift_frames, self.version, str(self.device))
+        cache_ready = (
+            feat_ov > 0 and 0 < shift_frames < p_len
+            and getattr(self, "_feat_cache", None) is not None
+            and getattr(self, "_feat_cache_meta", None) == cache_meta
+        )
+        # 每 24 块做一次完整重算，抑制缓存上下文漂移
+        if cache_ready and getattr(self, "_feat_cache_age", 0) >= 24:
+            cache_ready = False
+
+        def _hubert_100(x):
             if self.config.is_half:
-                feats = input_wav.half().view(1, -1)
+                f = x.half().view(1, -1)
             else:
-                feats = input_wav.float().view(1, -1)
-            padding_mask = torch.BoolTensor(feats.shape).to(self.device).fill_(False)
-            feats = extract_hubert_features(
-                self.model,
-                feats,
-                self.version,
-                padding_mask=padding_mask,
-            )
-            feats = torch.cat((feats, feats[:, -1:, :]), 1)
+                f = x.float().view(1, -1)
+            padding_mask = torch.BoolTensor(f.shape).to(self.device).fill_(False)
+            f = extract_hubert_features(self.model, f, self.version, padding_mask=padding_mask)
+            f = torch.cat((f, f[:, -1:, :]), 1)
+            return F.interpolate(f.permute(0, 2, 1), scale_factor=2).permute(0, 2, 1)
+
+        with torch.no_grad():
+            feats = None
+            used_cache = False
+            if cache_ready:
+                m_frames = shift_frames + feat_ov
+                # 与完整窗口的 20ms HuBERT 原始帧网格保持同相位
+                if (m_frames - p_len) % 2 != 0:
+                    m_frames += 1
+                if m_frames < p_len:
+                    f_loc = _hubert_100(input_wav[-m_frames * 160:])
+                    if f_loc.shape[1] >= m_frames:
+                        tail = f_loc[:, -shift_frames:, :]
+                        feats = torch.cat((self._feat_cache[:, shift_frames:, :], tail), dim=1)
+                        if feats.shape[1] != p_len:
+                            feats = None
+                        else:
+                            used_cache = True
+            if feats is None:
+                feats = _hubert_100(input_wav)[:, :p_len, :]
+            # 保存未受索引检索修改的副本，供下一块复用
+            if feat_ov > 0 and 0 < shift_frames < p_len and feats.shape[1] == p_len:
+                self._feat_cache = feats.detach().clone()
+                self._feat_cache_meta = cache_meta
+                self._feat_cache_age = (getattr(self, "_feat_cache_age", 0) + 1) if used_cache else 0
         t2 = ttime()
         try:
             if hasattr(self, "index") and self.index_rate != 0:
-                npy = feats[0][skip_head // 2 :].cpu().numpy().astype("float32")
+                # feats 已是 100Hz（10ms 一帧），对应 skip_head 个 10ms 帧
+                npy = feats[0][skip_head:].cpu().numpy().astype("float32")
                 score, ix = self.index.search(npy, k=8)
                 if (ix >= 0).all():
                     weight = np.square(1 / score)
@@ -259,10 +299,10 @@ class RVC:
                     )
                     if self.config.is_half:
                         npy = npy.astype("float16")
-                    feats[0][skip_head // 2 :] = (
+                    feats[0][skip_head:] = (
                         torch.from_numpy(npy).unsqueeze(0).to(self.device)
                         * self.index_rate
-                        + (1 - self.index_rate) * feats[0][skip_head // 2 :]
+                        + (1 - self.index_rate) * feats[0][skip_head:]
                     )
                 else:
                     printt(
@@ -275,7 +315,22 @@ class RVC:
             traceback.print_exc()
             printt(i18n("索引检索失败"))
         t3 = ttime()
-        p_len = input_wav.shape[0] // 160
+        # 动态扩展 pitch 缓存：当 p_len 超过缓存大小时自动扩容，
+        # 避免 extra_time 较大时 phone(feats) 与 pitch 维度不匹配（原硬编码 1024 不足）
+        if self.cache_pitch.shape[0] < p_len:
+            _new_size = max(p_len, self.cache_pitch.shape[0] * 2)
+            _pad = torch.zeros(
+                _new_size - self.cache_pitch.shape[0],
+                device=self.device,
+                dtype=self.cache_pitch.dtype,
+            )
+            _padf = torch.zeros(
+                _new_size - self.cache_pitchf.shape[0],
+                device=self.device,
+                dtype=self.cache_pitchf.dtype,
+            )
+            self.cache_pitch = torch.cat([_pad, self.cache_pitch])
+            self.cache_pitchf = torch.cat([_padf, self.cache_pitchf])
         factor = pow(2, self.formant_shift / 12)
         return_length2 = int(np.ceil(return_length * factor))
         if self.if_f0 == 1:
@@ -295,8 +350,7 @@ class RVC:
             cache_pitch = self.cache_pitch[None, -p_len:]
             cache_pitchf = self.cache_pitchf[None, -p_len:] * return_length2 / return_length
         t4 = ttime()
-        feats = F.interpolate(feats.permute(0, 2, 1), scale_factor=2).permute(0, 2, 1)
-        feats = feats[:, :p_len, :]
+        # _hubert_100 已经完成 ×2 插值与 10ms 帧对齐，feats 长度就是 p_len
         p_len_tensor = torch.LongTensor([p_len]).to(self.device)
         sid = torch.LongTensor([0]).to(self.device)
         skip_head_value = int(skip_head)
