@@ -100,11 +100,11 @@ IVStyle MakeStyle()
 {
   return DEFAULT_STYLE
     .WithColor(kBG, kPanel)
-    .WithColor(kFG, kAccent)
-    .WithColor(kPR, kText)
+    .WithColor(kFG, IColor(255, 68, 74, 82))
+    .WithColor(kPR, kAccent)
     .WithColor(kFR, IColor(255, 64, 68, 72))
-    .WithLabelText(IText(13.f, kMuted, "Roboto-Regular", EAlign::Center))
-    .WithValueText(IText(14.f, kText, "Roboto-Regular", EAlign::Center))
+    .WithLabelText(IText(15.f, kMuted, "Roboto-Regular", EAlign::Center))
+    .WithValueText(IText(16.f, kText, "Roboto-Regular", EAlign::Center))
     .WithRoundness(0.15f)
     .WithWidgetFrac(0.55f)
     .WithDrawShadows(false)
@@ -131,11 +131,11 @@ public:
 const char* StatusName(const int status)
 {
   switch (status) {
-    case rvc::kStatusStarting: return "STARTING";
-    case rvc::kStatusLoading: return "LOADING MODEL";
-    case rvc::kStatusReady: return "READY";
-    case rvc::kStatusError: return "ERROR";
-    default: return "ENGINE OFF";
+    case rvc::kStatusStarting: return "启动中";
+    case rvc::kStatusLoading: return "加载模型";
+    case rvc::kStatusReady: return "就绪";
+    case rvc::kStatusError: return "错误";
+    default: return "引擎关闭";
   }
 }
 
@@ -190,21 +190,23 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
 
     // Header
     graphics->AttachControl(new IPanelControl(bounds.GetFromTop(86.f), kHeaderColor));
-    graphics->AttachControl(new ITextControl(IRECT(28, 10, 420, 52), "RVC REALTIME",
-                                              IText(28.f, IColor(255, 23, 25, 27), "Roboto-Regular", EAlign::Near)));
-    graphics->AttachControl(new ITextControl(IRECT(30, 50, 420, 76), "VOICE CONVERSION / CUDA BRIDGE",
-                                              IText(12.f, IColor(255, 85, 89, 90), "Roboto-Regular", EAlign::Near)));
-    graphics->AttachControl(new ITextControl(IRECT(560, 16, 750, 42), "ENGINE OFF",
-                                              IText(14.f, IColor(255, 80, 84, 86), "Roboto-Regular", EAlign::Far)), kCtrlStatus);
-    graphics->AttachControl(new ITextControl(IRECT(560, 42, 750, 66), "0 ms / 0 drop",
-                                              IText(12.f, IColor(255, 100, 104, 105), "Roboto-Regular", EAlign::Far)), kCtrlPerformance);
+    graphics->AttachControl(new ITextControl(IRECT(28, 8, 460, 52), "RVC 实时变声",
+                                              IText(32.f, IColor(255, 23, 25, 27), "Roboto-Regular", EAlign::Near)));
+    graphics->AttachControl(new ITextControl(IRECT(30, 50, 460, 78), "语音转换 · 纯 CPU 推理",
+                                              IText(14.f, IColor(255, 85, 89, 90), "Roboto-Regular", EAlign::Near)));
+    graphics->AttachControl(new ITextControl(IRECT(520, 14, 750, 44), "引擎关闭",
+                                              IText(16.f, IColor(255, 80, 84, 86), "Roboto-Regular", EAlign::Far)), kCtrlStatus);
+    graphics->AttachControl(new ITextControl(IRECT(520, 42, 750, 68), "0 毫秒 / 丢块 0",
+                                              IText(13.f, IColor(255, 100, 104, 105), "Roboto-Regular", EAlign::Far)), kCtrlPerformance);
 
     // Runtime and model paths
-    auto attachFileRow = [&](const float y, const char* label, const int textTag, const PathRow pathRow) {
+    auto attachFileRow = [&](const float y, const char* label, const int textTag, const PathRow pathRow, const bool canClear = false) {
       const float rowHeight = 36.f;
-      graphics->AttachControl(new ITextControl(IRECT(30, y, 92, y + rowHeight), label,
-                                                IText(13.f, kMuted, "Roboto-Regular", EAlign::Near)));
-      graphics->AttachControl(new IPanelControl(IRECT(96, y, 692, y + rowHeight), kPanel));
+      const float panelRight = canClear ? 646.f : 692.f;
+      const float textRight = canClear ? 634.f : 680.f;
+      graphics->AttachControl(new ITextControl(IRECT(20, y, 94, y + rowHeight), label,
+                                                IText(14.5f, kMuted, "Roboto-Regular", EAlign::Near)));
+      graphics->AttachControl(new IPanelControl(IRECT(96, y, panelRight, y + rowHeight), kPanel));
       const char* initial = "";
       switch (pathRow) {
         case PathRow::RvcRoot: initial = mRvcRoot.Get(); break;
@@ -212,8 +214,8 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
         case PathRow::Model: initial = mModelPath.get_filepart(); break;
         case PathRow::Index: initial = mIndexPath.get_filepart(); break;
       }
-      graphics->AttachControl(new ITextControl(IRECT(110, y, 680, y + rowHeight), initial,
-                                                IText(12.f, kText, "Roboto-Regular", EAlign::Near)), textTag);
+      graphics->AttachControl(new ITextControl(IRECT(108, y, textRight, y + rowHeight), initial,
+                                                IText(15.f, kText, "Roboto-Regular", EAlign::Near)), textTag);
       auto action = [this, graphics, pathRow](IControl*) {
         switch (pathRow) {
           case PathRow::RvcRoot: ChooseRvcRoot(graphics); break;
@@ -222,25 +224,30 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
           case PathRow::Index: ChooseIndex(graphics); break;
         }
       };
+      if (canClear) {
+        auto clearAction = [this](IControl*) { SetIndexPath(""); };
+        graphics->AttachControl(new IVButtonControl(IRECT(650, y, 692, y + rowHeight), clearAction, "清空",
+                                                    style.WithLabelText(IText(13.f, kText, "Roboto-Regular", EAlign::Center)), true));
+      }
       graphics->AttachControl(new IVButtonControl(IRECT(700, y, 750, y + rowHeight), action, "...",
-                                                  style.WithLabelText(IText(18.f, kText, "Roboto-Regular", EAlign::Center)), true));
+                                                  style.WithLabelText(IText(20.f, kText, "Roboto-Regular", EAlign::Center)), true));
     };
-    attachFileRow(100.f, "RVC ROOT", kCtrlRvcRoot, PathRow::RvcRoot);
+    attachFileRow(100.f, "根目录", kCtrlRvcRoot, PathRow::RvcRoot);
     attachFileRow(142.f, "PYTHON", kCtrlPythonPath, PathRow::Python);
-    attachFileRow(184.f, "MODEL", kCtrlModelName, PathRow::Model);
-    attachFileRow(226.f, "INDEX", kCtrlIndexName, PathRow::Index);
-    graphics->AttachControl(new ITextControl(IRECT(96, 266, 750, 290), "Select RVC root and Python runtime",
-                                              IText(12.f, kAmber, "Roboto-Regular", EAlign::Near)), kCtrlStatusDetail);
+    attachFileRow(184.f, "模型", kCtrlModelName, PathRow::Model);
+    attachFileRow(226.f, "索引(可选)", kCtrlIndexName, PathRow::Index, true);
+    graphics->AttachControl(new ITextControl(IRECT(96, 266, 750, 292), "请选择 RVC 根目录与 Python 运行时",
+                                              IText(14.f, kAmber, "Roboto-Regular", EAlign::Near)), kCtrlStatusDetail);
 
     // 3x3 slider grid
     struct SliderLayout { int param; const char* label; };
     const SliderLayout sliders[] = {
-      {kPitch, "PITCH"}, {kFormant, "FORMANT"}, {kIndexRate, "INDEX"},
-      {kRmsMix, "RMS MIX"}, {kThreshold, "GATE"}, {kDryWet, "MIX"},
-      {kBlockMs, "BLOCK"}, {kCrossfadeMs, "CROSSFADE"}, {kExtraMs, "CONTEXT"}
+      {kPitch, "变调 PITCH"}, {kFormant, "共振峰 FORMANT"}, {kIndexRate, "索引占比 INDEX"},
+      {kRmsMix, "包络混合 RMS"}, {kThreshold, "噪声门 GATE"}, {kDryWet, "干湿比 MIX"},
+      {kBlockMs, "分块 BLOCK"}, {kCrossfadeMs, "交叉淡化 CF"}, {kExtraMs, "上下文 CONTEXT"}
     };
     const float gridLeft = 30.f, gridTop = 300.f;
-    const float cellWidth = 226.f, cellHeight = 62.f;
+    const float cellWidth = 226.f, cellHeight = 70.f;
     const float gapX = 21.f, gapY = 10.f;
     for (int i = 0; i < 9; ++i) {
       const int column = i % 3;
@@ -255,15 +262,15 @@ RVCRealtime::RVCRealtime(const InstanceInfo& info)
 
     // Bottom row: F0 method, output gain, engine toggle — one shared baseline
     const float bottomY = 566.f, bottomHeight = 44.f;
-    graphics->AttachControl(new ITextControl(IRECT(30, bottomY, 100, bottomY + bottomHeight), "F0 METHOD",
-                                              IText(12.f, kMuted, "Roboto-Regular", EAlign::Near)));
-    graphics->AttachControl(new IVMenuButtonControl(IRECT(104, bottomY, 236, bottomY + bottomHeight), kF0Method,
+    graphics->AttachControl(new ITextControl(IRECT(26, bottomY, 104, bottomY + bottomHeight), "音高算法",
+                                              IText(14.f, kMuted, "Roboto-Regular", EAlign::Near)));
+    graphics->AttachControl(new IVMenuButtonControl(IRECT(104, bottomY, 240, bottomY + bottomHeight), kF0Method,
                                                     "", style));
     graphics->AttachControl(new IPanelControl(IRECT(258, bottomY, 560, bottomY + bottomHeight), kPanel));
     graphics->AttachControl(new RVCSliderControl(IRECT(266, bottomY + 2, 552, bottomY + bottomHeight - 2), kOutputGain,
-                                                 "OUTPUT", style, true, EDirection::Horizontal));
+                                                 "输出增益", style, true, EDirection::Horizontal));
     graphics->AttachControl(new IVToggleControl(IRECT(600, bottomY, 750, bottomY + bottomHeight), kEngine,
-                                                "ENGINE", style));
+                                                "引擎开关", style));
   };
 #endif
 }
@@ -403,11 +410,11 @@ void RVCRealtime::OnIdle()
     validationMessage = mValidationMessage.Get();
   }
   if (auto* status = GetUI()->GetControlWithTag(kCtrlStatus))
-    status->As<ITextControl>()->SetStr(validationMessage.empty() ? StatusName(mWorker.status()) : "CONFIG ERROR");
+    status->As<ITextControl>()->SetStr(validationMessage.empty() ? StatusName(mWorker.status()) : "配置错误");
   if (auto* detail = GetUI()->GetControlWithTag(kCtrlStatusDetail))
     detail->As<ITextControl>()->SetStr(validationMessage.empty() ? mWorker.statusText().c_str() : validationMessage.c_str());
   if (auto* performance = GetUI()->GetControlWithTag(kCtrlPerformance))
-    performance->As<ITextControl>()->SetStrFmt(80, "%.0f ms / %.0f drop", mWorker.inferMs(), mWorker.droppedBlocks());
+    performance->As<ITextControl>()->SetStrFmt(80, "%.0f 毫秒 / 丢块 %.0f", mWorker.inferMs(), mWorker.droppedBlocks());
 #endif
 }
 
@@ -540,7 +547,7 @@ void RVCRealtime::SetRvcRoot(const char* path)
     mPythonPath.Set(pythonDetected ? detectedPython.c_str() : "");
     mModelBrowseDirectory.Set(root.c_str());
     mIndexBrowseDirectory.Set(root.c_str());
-    mValidationMessage.Set(pythonDetected ? "" : "runtime\\python.exe not found; select Python manually.");
+    mValidationMessage.Set(pythonDetected ? "" : "未找到 runtime\\python.exe，请手动选择 Python。");
   }
   mWorker.setPath(rvc::kStateRvcRoot, root.c_str());
   mWorker.setPath(rvc::kStatePythonPath, pythonDetected ? detectedPython.c_str() : "");
@@ -602,16 +609,16 @@ bool RVCRealtime::ValidateConfiguration(std::string& error) const
     model = mModelPath.Get();
     index = mIndexPath.Get();
   }
-  if (root.empty()) { error = "Select the RVC package root."; return false; }
-  if (!PathIsDirectory(root)) { error = "RVC root folder does not exist."; return false; }
-  if (!PathIsFile(JoinPath(root, "infer\\rtrvc.py"))) { error = "RVC source not found: infer\\rtrvc.py."; return false; }
-  if (!PathIsFile(JoinPath(root, "configs\\config.py"))) { error = "RVC source not found: configs\\config.py."; return false; }
-  if (python.empty()) { error = "runtime\\python.exe not found; select Python manually."; return false; }
-  if (!PathIsFile(python)) { error = "Selected Python executable does not exist."; return false; }
-  if (!Is64BitExecutable(python)) { error = "Selected Python must be a 64-bit executable."; return false; }
-  if (model.empty()) { error = "Select an RVC .pth model."; return false; }
-  if (!PathIsFile(model)) { error = "Selected model file does not exist."; return false; }
-  if (!index.empty() && !PathIsFile(index)) { error = "Selected index file does not exist."; return false; }
+  if (root.empty()) { error = "请选择 RVC 根目录。"; return false; }
+  if (!PathIsDirectory(root)) { error = "RVC 根目录不存在。"; return false; }
+  if (!PathIsFile(JoinPath(root, "infer\\rtrvc.py"))) { error = "未找到 RVC 源码：infer\\rtrvc.py。"; return false; }
+  if (!PathIsFile(JoinPath(root, "configs\\config.py"))) { error = "未找到 RVC 配置：configs\\config.py。"; return false; }
+  if (python.empty()) { error = "未找到 runtime\\python.exe，请手动选择 Python。"; return false; }
+  if (!PathIsFile(python)) { error = "所选 Python 可执行文件不存在。"; return false; }
+  if (!Is64BitExecutable(python)) { error = "所选 Python 必须是 64 位可执行文件。"; return false; }
+  if (model.empty()) { error = "请选择 RVC .pth 模型文件。"; return false; }
+  if (!PathIsFile(model)) { error = "所选模型文件不存在。"; return false; }
+  if (!index.empty() && !PathIsFile(index)) { error = "所选索引文件不存在（索引也可以留空）。"; return false; }
   error.clear();
   return true;
 }
