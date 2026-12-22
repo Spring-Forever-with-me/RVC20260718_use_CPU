@@ -108,6 +108,21 @@ class RVCStreamEngine:
         self.tat = tat
         self.run_cuda_graph = run_cuda_graph
 
+        # 显式限制 PyTorch 线程数并关闭多余的 inter-op 线程池，行为与 realtime_v2 保持一致
+        try:
+            n_threads = max(1, min(6, int(os.environ.get("OMP_NUM_THREADS", "6") or 6)))
+            torch.set_num_threads(n_threads)
+        except Exception:
+            pass
+        try:
+            torch.set_num_interop_threads(1)
+        except Exception:
+            pass
+        try:
+            torch.set_flush_denormal(True)
+        except Exception:
+            pass
+
         self.sample_rate = int(cfg["sample_rate"])
         self.block_ms = float(cfg["block_ms"])
         self.crossfade_ms = float(cfg["crossfade_ms"])
@@ -333,7 +348,21 @@ class RVCStreamEngine:
         return infer_wav[: self.block_frame].float().cpu().numpy()
 
 
+def _tune_process_priority() -> None:
+    """把 VST 推理 worker 设为高优先级并绑定到前 12 个逻辑处理器（P 核）。"""
+    if os.name != "nt":
+        return
+    try:
+        k32 = ctypes.windll.kernel32
+        k32.SetPriorityClass(k32.GetCurrentProcess(), 0x80)  # HIGH_PRIORITY_CLASS
+        n = min(12, os.cpu_count() or 1)
+        k32.SetProcessAffinityMask(k32.GetCurrentProcess(), int((1 << n) - 1))
+    except Exception:
+        pass
+
+
 def run(args: argparse.Namespace) -> int:
+    _tune_process_priority()
     shared = None
     request_event = None
     response_event = None
