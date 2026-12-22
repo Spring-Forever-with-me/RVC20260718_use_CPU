@@ -81,7 +81,6 @@ private:
   int mDryWritePosition = 0;
   std::atomic<int> mTargetDelayFrames {12480};
   float mActiveBlend = 0.0f;
-  int mAutoTuneHits = 0;
 
   mutable std::mutex mStateMutex;
   WDL_String mModelPath {RVC_DEFAULT_MODEL};
